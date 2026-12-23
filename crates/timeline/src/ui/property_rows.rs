@@ -384,6 +384,28 @@ impl<'a> PropertyRows<'a> {
             // The controls and lanes are shown over the rows' cells, clipped to the collection.
             let previous_clip = ui.clip_rect();
             ui.set_clip_rect(previous_clip.intersect(clip));
+            let lane_cell = |at: &craft_ui::contract::ShownRow<RowKey>| at.cells.iter().find(|(key, _)| *key == LANE).map(|(_, rect)| *rect);
+            // The lanes of rows that are off come first, under the empty lane space below, so a press on them starts
+            // the marquee as on empty space.
+            for at in &response.shown {
+                let Some(row) = rows.iter().find(|row| row.key == at.key) else { continue };
+                if let (RowKind::Property { .. }, Some(lane), false) = (&row.kind, lane_cell(at), row.enabled)
+                    && let Some(close) = lane_of(row, selection, &group).show_at(ui, lane).delta.take().and_then(closed_off)
+                {
+                    // A row turned off mid-drag edits nothing, but the drag it began still ends: as cancelled, with
+                    // its preview gone.
+                    write_drag(&mut key_drag, &close, row.label.as_str());
+                    gathered.keys.delta = gathered.keys.delta.take().or(Some(close));
+                }
+            }
+            // Empty lane space starts the marquee too: beside a row with no lane of its own (a group or a heading),
+            // on a row that is off, and under the last row. The lanes of rows that are on, shown over it, keep their
+            // presses.
+            let lane_column = response.shown.iter().find_map(|at| at.cells.iter().find(|(key, _)| *key == LANE).map(|(_, rect)| rect.x_range()));
+            if let (Some(x), Some(first)) = (lane_column, response.shown.first()) {
+                let space = Rect::from_x_y_ranges(x, first.rect.top()..=clip.bottom());
+                gathered.take(KeyframeLane::new(label.clone(), &[], selection).group(&group).show_at(ui, space));
+            }
             for at in &response.shown {
                 let Some(index) = rows.iter().position(|row| row.key == at.key) else { continue };
                 let row = &rows[index];
@@ -395,25 +417,12 @@ impl<'a> PropertyRows<'a> {
                 for (part, rect) in places.host_cells(row, list, lane) {
                     Stack::new().enabled(row.enabled).show_at(ui, rect, |ui, _| cell(ui, row.key, part));
                 }
-                if let (RowKind::Property { .. }, Some(lane)) = (&row.kind, lane) {
-                    // The lane is `<row key>.lane`; its keys sit under the row, `<row key>.keyframe.<tail>`.
-                    let lane_view = KeyframeLane::new(row.label.clone(), row.keys, selection).group(&group).enabled(row.enabled);
-                    let lane_view = match &row.automation_key {
-                        Some(key) => lane_view.automation_key(format!("{key}.lane")).parts_key(Arc::clone(key)),
-                        None => lane_view,
-                    };
-                    let mut out = lane_view.show_at(ui, lane);
-                    if row.enabled {
-                        if let Some(event) = &out.delta {
-                            write_drag(&mut key_drag, event, row.label.as_str());
-                        }
-                        gathered.take(out);
-                    } else if let Some(close) = out.delta.take().and_then(closed_off) {
-                        // A row turned off mid-drag edits nothing, but the drag it began still ends: as cancelled, with
-                        // its preview gone.
-                        write_drag(&mut key_drag, &close, row.label.as_str());
-                        gathered.keys.delta = gathered.keys.delta.take().or(Some(close));
+                if let (RowKind::Property { .. }, Some(lane), true) = (&row.kind, lane, row.enabled) {
+                    let out = lane_of(row, selection, &group).show_at(ui, lane);
+                    if let Some(event) = &out.delta {
+                        write_drag(&mut key_drag, event, row.label.as_str());
                     }
+                    gathered.take(out);
                 }
             }
             ui.set_clip_rect(previous_clip);
@@ -731,6 +740,16 @@ fn toggle<'a>(row: &PropertyRowInfo<'_>, part: &str, name: &Label, on: bool, off
 }
 
 /// An icon button named `name`, with its keyed part.
+/// The row's lane, `<row key>.lane`; its keys sit under the row, `<row key>.keyframe.<tail>`.
+fn lane_of<'a>(row: &'a PropertyRowInfo<'a>, selection: &'a Selection<KeyframeId>, group: &'a KeyGroup<'a>) -> KeyframeLane<'a> {
+    // Keyed by its row, not by where it is shown: a row turned off mid-drag is shown earlier and keeps its press.
+    let lane = KeyframeLane::new(row.label.clone(), row.keys, selection).group(group).enabled(row.enabled).id_salt(("propertyRows.lane", row.key));
+    match &row.automation_key {
+        Some(key) => lane.automation_key(format!("{key}.lane")).parts_key(Arc::clone(key)),
+        None => lane,
+    }
+}
+
 fn step<'a>(row: &PropertyRowInfo<'_>, part: &str, name: &Label, icon: IconSpec<'a>, enabled: bool) -> IconButton<'a> {
     keyed(IconButton::new(icon).label(name.clone()).size(ControlSize::Sm).enabled(enabled && row.enabled), row, part)
 }

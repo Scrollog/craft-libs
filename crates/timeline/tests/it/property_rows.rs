@@ -33,10 +33,11 @@ struct Spec {
     bounds: Option<(f64, f64)>,
     enabled: bool,
     detail: bool,
+    group: bool,
 }
 
 fn spec(key: u64, label: &'static str, keys: &[(u64, f64)]) -> Spec {
-    Spec { key, label, keys: keys.to_vec(), bounds: None, enabled: true, detail: false }
+    Spec { key, label, keys: keys.to_vec(), bounds: None, enabled: true, detail: false, group: false }
 }
 
 /// What a fixture's rows reported.
@@ -108,7 +109,13 @@ fn rows_with(specs: Vec<Spec>, selected: &[u64], detail_height: f32, off: Rc<std
             .iter()
             .zip(&marks)
             .map(|(spec, keys)| {
-                let kind = if spec.detail { RowKind::Detail } else { RowKind::property(Some(true), None, None, false) };
+                let kind = if spec.detail {
+                    RowKind::Detail
+                } else if spec.group {
+                    RowKind::group(true, None, None, false)
+                } else {
+                    RowKind::property(Some(true), None, None, false)
+                };
                 let row = PropertyRowInfo::new(RowKey::new(spec.key), kind, spec.label.to_owned())
                     .keys(keys)
                     .enabled(spec.enabled && off.get() != Some(spec.key));
@@ -167,6 +174,32 @@ fn a_marquee_over_three_rows_selects_keys_of_all_three() {
     };
     fixture.drag_at(from, to - from);
     assert_eq!(seen.borrow().selected(), vec![11, 12, 21, 22, 31, 32], "every key inside the sweep, in every row; 33 lies outside it");
+}
+
+/// A marquee can start anywhere in empty lane space: beside a group row, which has no lane, on a row that is off, and
+/// under the last row. Each sweep up over the first row selects its keys (#6546 in FilmCraft).
+#[trial]
+fn a_marquee_starts_beside_a_group_on_an_off_row_and_under_the_rows() {
+    let specs = || {
+        let (mut off, mut group) = (spec(3, "Scale Width", &[]), spec(4, "Opacity", &[]));
+        off.enabled = false;
+        group.group = true;
+        vec![spec(1, "Scale", &[(11, 2.0), (12, 4.0)]), spec(2, "Rotation", &[]), off, group]
+    };
+    for start in [3, 4, 5] {
+        let (mut fixture, seen) = rows_in(specs(), &[], 0.0);
+        let (from, to) = {
+            let seen = seen.borrow();
+            let lane = seen.cell(1, &LANE);
+            let y = match start {
+                5 => seen.rows.iter().map(|(_, rect, _)| rect.bottom()).fold(0.0, f32::max) + 6.0,
+                row => seen.rows.iter().find(|(key, _, _)| *key == RowKey::new(row)).expect("the row shows").1.center().y,
+            };
+            (pos2(lane.left() + 5.0, y), pos2(seen.key_at(1, 4.5).x, lane.top() + 1.0))
+        };
+        fixture.drag_at(from, to - from);
+        assert_eq!(seen.borrow().selected(), vec![11, 12], "a sweep from row {start} (5: under the rows) selects the keys it covers");
+    }
 }
 
 /// A secondary click on a key reports it with the response its menu hangs from, and every later frame reports it again
